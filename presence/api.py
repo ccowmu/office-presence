@@ -47,6 +47,20 @@ def _metrics(service: Service) -> str:
         f'office_presence_feed_last_update_timestamp_seconds{{feed="{name}"}} {updated:.0f}'
         for name, _, updated in snap.sources
     ]
+    if snap.estimate is not None:
+        lines += [
+            "# HELP office_presence_people_estimate Estimated people in the office.",
+            "# TYPE office_presence_people_estimate gauge",
+            f"office_presence_people_estimate {snap.estimate.value:.2f}",
+        ]
+    lines += [
+        "# HELP office_presence_corrections_total Counts that people sent.",
+        "# TYPE office_presence_corrections_total counter",
+        f"office_presence_corrections_total {service.corrections()}",
+        "# HELP office_presence_model_sigma Spread of the estimate in people.",
+        "# TYPE office_presence_model_sigma gauge",
+        f"office_presence_model_sigma {service.sigma:.3f}",
+    ]
     if service.last_poll is not None:
         lines += [
             "# HELP office_presence_last_poll_timestamp_seconds Time of the last good poll.",
@@ -89,6 +103,17 @@ def create_app(service: Service) -> flask.Flask:
                 for n, t in snap.members
             ],
             others=snap.others,
+            estimate=(
+                {
+                    "value": round(snap.estimate.value, 2),
+                    "low": snap.estimate.low,
+                    "high": snap.estimate.high,
+                }
+                if snap.estimate
+                else None
+            ),
+            features=snap.features,
+            weights={k: round(v, 3) for k, v in service.weights.items()},
             gear={"online": snap.gear_online, "offline": snap.gear_offline},
             motion_last=snap.motion_last,
             sources=[{"name": n, "kind": k, "updated": int(u)} for n, k, u in snap.sources],
@@ -115,6 +140,19 @@ def create_app(service: Service) -> flask.Flask:
         _, nick = form_mac_nick()
         macs = service.registry.macs_for(nick) if nick else []
         return flask.jsonify(macs) if macs else FAILURE
+
+    @app.post("/count")
+    def count():
+        _, nick = form_mac_nick()
+        raw = flask.request.form.get("count", "")
+        if not nick or not raw.isdigit() or int(raw) > 100:
+            return FAILURE
+        result = service.correct(nick, int(raw))
+        if result == "blind":
+            return "I can't see the office right now, so I can't learn from that.", 409
+        if result == "wait":
+            return "Thanks, but one correction each 10 minutes is enough.", 429
+        return "Thanks. " + format_plain(service.snapshot(), time.time())
 
     @app.get("/health")
     def health():

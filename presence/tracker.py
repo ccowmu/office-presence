@@ -3,6 +3,8 @@
 from dataclasses import dataclass, field
 
 from . import feeds as f
+from .devices import device_type
+from .estimate import Estimate
 from .groups import always_on, co_arrival_groups
 from .store import Store
 
@@ -16,6 +18,8 @@ class Settings:
     retention_days: float = 30.0
     regroup_every: float = 600.0
     prune_every: float = 3600.0
+    companion_window: float = 180.0  # arrived this close = same person
+    motion_recent: float = 900.0
 
 
 @dataclass(frozen=True)
@@ -36,6 +40,10 @@ class Snapshot:
     motion_last: float | None = None
     sources: list[tuple[str, str, float]] = field(default_factory=list)
     devices: int = 0
+    features: dict[str, float] = field(
+        default_factory=lambda: {"phones": 0, "lone": 0, "companions": 0, "occupied": 0}
+    )
+    estimate: Estimate | None = None
 
 
 class Tracker:
@@ -44,6 +52,7 @@ class Tracker:
         self.settings = settings or Settings()
         self._open = {d: list(v) for d, v in store.open_sessions().items()}
         self._macs: dict[str, str] = {}  # device id -> MAC, memory only
+        self._hosts: dict[str, str] = {}  # MAC -> DHCP hostname, memory only
         self._group_of: dict[str, int] = {}
         self._fixtures: set[str] = set()
         self._regrouped = float("-inf")
@@ -74,12 +83,19 @@ class Tracker:
         gear.update(catalog.gear)
 
         motion = [t for x in fresh if x.kind == "motion" for t in f.parse_motion(x.body).values()]
+        motion_last = max(motion, default=None)
+        for x in feeds:
+            if x.kind == "leases":
+                self._hosts.update(f.parse_leases(x.body, now))
 
         snap = self._classify(catalog, gear)
+        moved = motion_last is not None and now - motion_last <= s.motion_recent
+        feats = snap["features"]
+        feats["occupied"] = int(bool(snap["members"] or feats["phones"] or feats["lone"] or moved))
         return Snapshot(
             stale=not fresh_presence,
             updated=max((x.updated for x in presence), default=None),
-            motion_last=max(motion, default=None),
+            motion_last=motion_last,
             sources=sorted((x.name, x.kind, x.updated) for x in feeds),
             **snap,
         )
@@ -117,6 +133,8 @@ class Tracker:
         member_groups: set[int] = set()
         online: set[str] = set()
         unknown: list[str] = []
+        anchors: list[tuple[str, float]] = []  # member devices and phones
+        others: list[tuple[str, float]] = []  # other personal devices
         for device, (start, _) in self._open.items():
             mac = self._macs.get(device)
             if mac is None:
@@ -124,12 +142,17 @@ class Tracker:
             nick = catalog.registrations.get(mac)
             if nick:
                 members[nick] = min(start, members.get(nick, start))
+                anchors.append((device, start))
                 if device in self._group_of:
                     member_groups.add(self._group_of[device])
             elif mac in gear:
                 online.add(gear[mac])
             elif mac not in catalog.ignore and device not in self._fixtures:
                 unknown.append(device)
+                if device_type(self._hosts.get(mac, "")) == "phone":
+                    anchors.append((device, start))
+                else:
+                    others.append((device, start))
 
         people = set()
         for device in unknown:
@@ -142,7 +165,27 @@ class Tracker:
         return {
             "members": sorted(members.items(), key=lambda m: (m[1], m[0])),
             "others": len(people),
+            "features": self._features(anchors, others, catalog),
             "gear_online": sorted(online),
             "gear_offline": sorted(set(gear.values()) - online),
             "devices": len(self._open),
         }
+
+    def _features(
+        self, anchors: list[tuple[str, float]], others: list[tuple[str, float]], catalog: Catalog
+    ) -> dict[str, float]:
+        window = self.settings.companion_window
+        anchor_groups = {self._group_of[d] for d, _ in anchors if d in self._group_of}
+        phones = {
+            self._group_of.get(d, d)
+            for d, _ in anchors
+            if catalog.registrations.get(self._macs.get(d, "")) is None
+        }
+        lone = companions = 0
+        for device, start in others:
+            near = any(abs(start - t) <= window for _, t in anchors)
+            if near or self._group_of.get(device) in anchor_groups:
+                companions += 1
+            else:
+                lone += 1
+        return {"phones": len(phones), "lone": lone, "companions": companions, "occupied": 0}

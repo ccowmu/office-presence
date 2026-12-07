@@ -70,24 +70,47 @@ merges all fresh feeds.
 `aa:bb:cc:dd:ee:ff bambu-printer`. A club machine cannot be registered to a
 member.
 
-## The estimate of other people
+## How the count works
 
-One person often brings two or three devices. To count people and not
-devices, the service looks for devices that arrive together:
+The service only sees devices on the office network. Some people bring three
+devices, and some bring none that join the network. So the count is an
+estimate, and it learns from corrections.
 
-- Two devices join a group when they arrive within 3 minutes of each other on
-  at least 3 visits, and on at least half of the visits of the device that
-  comes less often.
-- A drop-out shorter than 30 minutes does not start a new visit.
-- A group counts as one person. A group that holds a registered device of a
-  member who is present counts as zero, so a member's unregistered laptop is
-  not counted twice.
-- A device with no group counts as one person.
-- Arrivals of more than 4 devices within 3 minutes (a meeting) do not count
-  as "together". A group never holds more than 4 devices.
+### Signals
 
-The groups need some history, so the estimate is high for the first days.
-Phones that change their private address often also make the estimate high.
+| Signal | Meaning | Start weight |
+|---|---|---|
+| members | registered members who are present | 1, fixed |
+| phones | unregistered phones (type from the DHCP hostname) | 1.0 |
+| lone | other personal devices that came without a phone or member | 0.8 |
+| companions | devices that came within 3 minutes of a phone or member, or that often arrive with one | 0.1 |
+| occupied | 1 when a person or recent motion is seen; learns people with no device on the network | 0.0 |
+
+Club gear, ignored devices and devices that are present more than 90% of the
+last 7 days are not counted.
+
+Two devices also join a group when they arrive within 3 minutes of each other
+on at least 3 visits, and on at least half of the visits of the device that
+comes less often. A drop-out shorter than 30 minutes does not start a new
+visit. Arrivals of more than 4 devices in 3 minutes (a meeting) do not count,
+and a group never holds more than 4 devices. Phones in one group count once.
+
+### Corrections
+
+`$office count 4` tells the service that 4 people are in the office now. The
+service stores the count with the signals of that moment, and fits the
+weights again:
+
+- The fit starts from the start weights. Each correction moves the weights a
+  part of the way, so one wrong count does no harm.
+- A correction counts half as much after 30 days, so the model follows
+  changes in habits.
+- With 5 or more corrections, a correction far from the others is dropped.
+- The spread of the corrections gives the range: "About 4 people (3 to 5)".
+- One correction per person each 10 minutes. No correction is stored while
+  the data is stale.
+
+The weights and the corrections count are in `/json` and `/metrics`.
 
 ## Privacy
 
@@ -95,6 +118,8 @@ Phones that change their private address often also make the estimate high.
 - The history (`data/presence.db`) stores a keyed hash of each MAC, not the
   MAC. The key is random and stays in the same database.
 - The history keeps 30 days (`PRESENCE_RETENTION_DAYS`).
+- A correction stores the count, the signal counts and a keyed hash of the
+  nick. The hash only limits how often one person can correct.
 - `/metrics` exports counts and times only, no names and no MACs.
 
 ## Motion sensor
@@ -121,6 +146,7 @@ When the motion feed is fresh:
 | POST | `/reg` | `nick`, `mac` | `success`, or `failure` with status 400 |
 | POST | `/dereg` | `nick`, `mac` | `success` or `failure` |
 | POST | `/list` | `nick` | JSON list of MACs, or `failure` with status 400 |
+| POST | `/count` | `nick`, `count` | the new estimate; 400 for a bad count, 409 when blind, 429 when too soon |
 | GET | `/health` | | 200 when the data is fresh, 503 when not |
 | GET | `/metrics` | | Prometheus text format |
 

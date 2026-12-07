@@ -140,3 +140,43 @@ def test_a_hung_poller_makes_the_answers_blind(env):
     assert client.get("/gear").text.startswith("I can't see the office right now.")
     assert client.get("/json").get_json()["stale"] is True
     assert "office_presence_stale 1\n" in client.get("/metrics").text
+
+
+def test_a_correction_changes_the_estimate(env):
+    _, client, _ = env
+    before = client.get("/json").get_json()["estimate"]
+    r = client.post("/count", data={"nick": "bob", "count": "4"})
+    assert r.status_code == 200
+    assert "people" in r.text
+    after = client.get("/json").get_json()["estimate"]
+    assert after["value"] > before["value"]
+    assert "office_presence_corrections_total 1\n" in client.get("/metrics").text
+
+
+@pytest.mark.parametrize("count", ["", "-1", "x", "101", "2.5"])
+def test_a_bad_correction_is_refused(env, count):
+    _, client, _ = env
+    assert client.post("/count", data={"nick": "bob", "count": count}).status_code == 400
+
+
+def test_one_correction_per_nick_each_10_minutes(env):
+    _, client, _ = env
+    assert client.post("/count", data={"nick": "bob", "count": "3"}).status_code == 200
+    assert client.post("/count", data={"nick": "bob", "count": "3"}).status_code == 429
+    assert client.post("/count", data={"nick": "eve", "count": "3"}).status_code == 200
+
+
+def test_no_correction_while_blind(tmp_path):
+    service = Service(tmp_path / "none", tmp_path, tmp_path / "x", Settings())
+    service.poll_once()
+    client = create_app(service).test_client()
+    assert client.post("/count", data={"nick": "bob", "count": "3"}).status_code == 409
+
+
+def test_corrections_survive_a_restart(env, tmp_path):
+    service, client, data_dir = env
+    client.post("/count", data={"nick": "bob", "count": "6"})
+    value = client.get("/json").get_json()["estimate"]["value"]
+    again = Service(service.feed_dir, data_dir, tmp_path / "ignorelist.config", Settings())
+    again.poll_once()
+    assert again.snapshot().estimate.value == pytest.approx(value)
