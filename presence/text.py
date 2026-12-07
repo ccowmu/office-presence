@@ -21,61 +21,34 @@ def duration(seconds: float) -> str:
 
 def _blind(snap: Snapshot, now: float) -> str:
     if snap.updated is None:
-        return "I can't see the office right now. No presence data has arrived."
-    return (
-        "I can't see the office right now. "
-        f"The newest presence data is {duration(now - snap.updated)} old."
-    )
+        return "No office data yet."
+    return f"No office data for {duration(now - snap.updated)}."
 
 
 def _people(n: int) -> str:
     return f"{n} {'person' if n == 1 else 'people'}"
 
 
-def _estimate_text(snap: Snapshot, now: float) -> str | None:
-    e = snap.estimate
-    if e is None:
-        return None
-    n = round(e.value)
-    spread = f" ({e.low} to {e.high})" if e.high > e.low else ""
-    names = ", ".join(f"{nick} ({duration(now - since)})" for nick, since in snap.members)
-    if names and (n > len(snap.members) or e.high > len(snap.members)):
-        text = f"In the office: {names}. About {_people(n)} in all{spread}."
-    elif names:
-        text = f"In the office: {names}."
-    elif n >= 1:
-        verb = "is" if n == 1 else "are"
-        text = f"About {_people(n)} {verb} in the office{spread}."
-    else:
-        return None
-    if snap.motion_last is not None:
-        text += f" Last motion {duration(now - snap.motion_last)} ago."
-    return text
-
-
 def format_plain(snap: Snapshot, now: float) -> str:
     if snap.stale:
         return _blind(snap, now)
-    if snap.estimate is not None:
-        text = _estimate_text(snap, now)
-        if text:
-            return text
-        snap = Snapshot(stale=False, updated=snap.updated, motion_last=snap.motion_last)
+    e = snap.estimate
+    n = round(e.value) if e else len(snap.members)
+    spread = f" ({e.low}-{e.high})" if e and e.high > e.low else ""
     names = ", ".join(f"{nick} ({duration(now - since)})" for nick, since in snap.members)
-    if names and snap.others:
-        other = "other person" if snap.others == 1 else "other people"
-        text = f"In the office: {names}. About {snap.others} {other}."
+    more = e is not None and n > len(snap.members)
+    if names and more:
+        text = f"In the office: {names}. About {_people(n)}{spread}."
     elif names:
         text = f"In the office: {names}."
-    elif snap.others:
-        text = f"In the office: about {_people(snap.others)}, not registered."
+    elif n >= 1:
+        text = f"About {_people(n)} in the office{spread}."
     elif snap.motion_last is not None and now - snap.motion_last <= MOTION_RECENT:
-        ago = duration(now - snap.motion_last)
-        return f"No known devices in the office, but the motion sensor saw movement {ago} ago."
+        return f"No devices seen, but motion {duration(now - snap.motion_last)} ago."
     else:
         return "Nobody is in the office."
     if snap.motion_last is not None:
-        text += f" Last motion {duration(now - snap.motion_last)} ago."
+        text += f" Motion {duration(now - snap.motion_last)} ago."
     return text
 
 
@@ -83,7 +56,7 @@ def format_gear(snap: Snapshot, now: float) -> str:
     if snap.stale:
         return _blind(snap, now)
     if not snap.gear_online and not snap.gear_offline:
-        return "No club gear is known yet."
+        return "No club gear known yet."
     online = ", ".join(snap.gear_online) or "none"
     offline = ", ".join(snap.gear_offline) or "none"
     return f"Online: {online}. Offline: {offline}."

@@ -37,7 +37,7 @@ The service reads the feed folder every 5 seconds:
   few minutes does not leave and come back.
 - If no scan is fresh, the service uses the `leases` feeds.
 - If no presence feed is fresh, the service does not guess. `$office` says
-  that it cannot see the office and gives the age of the newest data.
+  "No office data for 3h", with the age of the newest data.
 - A feed file that cannot be read is skipped. The other feeds still work.
 
 Kea leases last 10 minutes, so a lease can outlive the device by that much.
@@ -106,7 +106,7 @@ weights again:
 - A correction counts half as much after 30 days, so the model follows
   changes in habits.
 - With 5 or more corrections, a correction far from the others is dropped.
-- The spread of the corrections gives the range: "About 4 people (3 to 5)".
+- The spread of the corrections gives the range, for example "About 4 people (3-5)".
 - One correction per person each 10 minutes. No correction is stored while
   the data is stale.
 
@@ -140,7 +140,7 @@ When the motion feed is fresh:
 
 | Method | Path | Params | Returns |
 |---|---|---|---|
-| GET | `/plain` | | chat text, for example `In the office: alice (2h 15m). About 2 other people.` |
+| GET | `/plain` | | chat text, for example `In the office: alice (2h 15m). About 4 people (3-5).` |
 | GET | `/gear` | | `Online: doorbot, printer. Offline: ledbox.` |
 | GET | `/json` | | members, estimate, gear, last motion and the age of each feed |
 | POST | `/reg` | `nick`, `mac` | `success`, or `failure` with status 400 |
