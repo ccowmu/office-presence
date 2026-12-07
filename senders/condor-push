@@ -1,0 +1,32 @@
+#!/bin/sh
+# Push the Kea leases and the DHCP reservations
+# from condor (pfSense) to newyakko. cron runs it each minute.
+set -eu
+
+conf=${PRESENCE_CONF:-/root/.ssh/office-presence.conf}
+# shellcheck source=/dev/null
+. "$conf"
+: "${PRESENCE_HOST:?}" "${PRESENCE_KEY:?}" "${PRESENCE_LAN_PREFIX:?}"
+leases=${PRESENCE_LEASES:-/var/db/kea/dhcp4.leases}
+
+# One connection for 15 minutes, so sshd logs few logins.
+control=${PRESENCE_CONTROL_DIR:-/var/run}
+push() {
+	ssh -i "$PRESENCE_KEY" -o BatchMode=yes -o IdentitiesOnly=yes \
+		-o ConnectTimeout=10 -o ServerAliveInterval=30 -o ServerAliveCountMax=2 \
+		-o ControlMaster=auto -o ControlPersist=15m -o "ControlPath=$control/office-presence-%C" \
+		"$PRESENCE_HOST" "$1"
+}
+
+status=0
+push leases <"$leases" || status=1
+# Reservations: "mac name", name = hostname or description.
+# shellcheck disable=SC2016 # PHP variables, not shell
+php -r '
+$c = simplexml_load_file("/conf/config.xml");
+foreach ($c->xpath("//dhcpd/*/staticmap") as $m) {
+    $n = trim((string)$m->hostname);
+    if ($n === "") { $n = trim((string)$m->descr); }
+    echo trim((string)$m->mac), " ", ($n === "" ? "unnamed" : $n), "\n";
+}' | push gear || status=1
+exit "$status"

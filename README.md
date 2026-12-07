@@ -1,206 +1,195 @@
 # office-presence
 
-Tracks who is physically in the cclub office based on active DHCP leases
-on the morgana LAN (192.168.1.0/24). **Opt-in only** — MAC addresses must be
-explicitly registered by the owner before they appear in output.
+Shows who is in the cclub office. The `$office` chat command and the
+monitoring stack on newyakko read it.
 
-## Architecture
+Names are opt-in. A member shows up by name only after they register a device
+with `$office -r <mac>`. Everyone else is only counted, and the count is an
+estimate.
+
+## How it works
 
 ```
-condor/pfSense (192.168.1.1)       yakko (141.218.143.78)
-  daemon: push-dhcp.sh              /tmp/morgana-dhcp.leases
-  (every ~10 seconds, SSH push) -->        |
-                                           v
-                                   office-presence container
-                                   (Docker, ccawmunity compose)
-                                   - polls leases every 5s
-                                   - tracks session arrival times
-                                           |
-                                           v
-                                   ccawmunity bot
-                                   ($office command)
+room LAN (192.168.1.0/24)                     newyakko
+                                              /var/lib/office-presence/feed/
+albatross  ARP scan, each 30 s  --ssh-->        albatross-neighbors.feed
+condor     Kea leases,          --ssh-->        condor-leases.feed
+           DHCP reservations,                   condor-gear.feed
+           each minute                                 |
+motion sensor bridge (planned)  --ssh-->        room-motion.feed
+                                                       |
+                                       office-presence container (:5001)
+                                         |                  |
+                                  $office (bot)     Prometheus (/metrics)
 ```
 
-condor pushes its DHCP leases file to yakko every ~10 seconds using a
-command-restricted SSH key. The key can only write `/tmp/morgana-dhcp.leases`
-and nothing else.
+Each room host pushes its data to newyakko over ssh. newyakko cannot reach
+the room LAN, so nothing is pulled. Each sender has its own key, and the key
+can only run `presence-receive`. That script writes the push to
+`<source>-<kind>.feed` through a temporary file, so the service never reads
+half a file.
 
-The container polls the leases file every 5 seconds and maintains session
-state in `data/sessions.json`. Arrivals are recorded when a MAC first appears;
-departures are detected when the lease is released or expires.
+The service reads the feed folder every 5 seconds:
 
-Uses Kea DHCP4 memfile CSV format (pfSense 2.8+). A lease is active when
-`state == 0` (STATE_DEFAULT) and its expiry timestamp is in the future.
-Departure is detected when a lease transitions out of state 0 or expires.
+- A feed older than 15 minutes is not used.
+- A device is present while a fresh `neighbors` feed (a LAN scan) lists it.
+  It is gone after 10 minutes with no sighting, so a phone that sleeps for a
+  few minutes does not leave and come back.
+- If no scan is fresh, the service uses the `leases` feeds.
+- If no presence feed is fresh, the service does not guess. `$office` says
+  that it cannot see the office and gives the age of the newest data.
+- A feed file that cannot be read is skipped. The other feeds still work.
+
+Kea leases last 10 minutes, so a lease can outlive the device by that much.
+The ARP scan shows who answers now, so it wins when it is fresh. The leases
+are the backup. The ARP table of condor is not used: its entries stay for 20
+minutes after a device leaves.
+
+## Several sources
+
+Each sender works without the others. If condor stops, the albatross scan
+still works, and the other way around. Prometheus alerts when a single feed
+stops for an hour, and when no feed is fresh for 15 minutes. The runbook for
+each alert is in `docs/wiki/Alerts-Runbook.md` of `ccowmu/server-rebuild`.
+
+To add another scanner, for example a Pi on the room LAN, install
+`senders/lan-scan` there with its own key and source name. The service
+merges all fresh feeds.
+
+## What the service knows about a device
+
+| Class | Source | Shown as |
+|---|---|---|
+| Member | `data/registrations.config` (`$office -r`) | name and time in the office |
+| Club gear | DHCP reservations on condor, `data/gear.config` | `$office gear` |
+| Ignored | `ignorelist.config` | not shown, not counted |
+| Fixture | present more than 90% of the last 7 days | not counted |
+| Other | everything else | counted as an estimate |
+
+`data/gear.config` lives in the data volume, not in git. One device per line:
+`aa:bb:cc:dd:ee:ff bambu-printer`. A club machine cannot be registered to a
+member.
+
+## The estimate of other people
+
+One person often brings two or three devices. To count people and not
+devices, the service looks for devices that arrive together:
+
+- Two devices join a group when they arrive within 3 minutes of each other on
+  at least 3 visits, and on at least half of the visits of the device that
+  comes less often.
+- A drop-out shorter than 30 minutes does not start a new visit.
+- A group counts as one person. A group that holds a registered device of a
+  member who is present counts as zero, so a member's unregistered laptop is
+  not counted twice.
+- A device with no group counts as one person.
+- Arrivals of more than 4 devices within 3 minutes (a meeting) do not count
+  as "together". A group never holds more than 4 devices.
+
+The groups need some history, so the estimate is high for the first days.
+Phones that change their private address often also make the estimate high.
 
 ## Privacy
 
-This service is **opt-in**. Unregistered devices appear only as a count
-("Unregistered: N"). A device only maps to a name after the owner explicitly
-runs `$office -r <mac>`.
+- Registered names are the only names that the service shows.
+- The history (`data/presence.db`) stores a keyed hash of each MAC, not the
+  MAC. The key is random and stays in the same database.
+- The history keeps 30 days (`PRESENCE_RETENTION_DAYS`).
+- `/metrics` exports counts and times only, no names and no MACs.
 
-## Deployment
+## Motion sensor
 
-### yakko
+The sensor is not installed yet. Its bridge pushes a `motion` feed with one
+line per sensor: `<sensor-id> <unix time of the last motion>`. The bridge must
+push at least every 15 minutes, also when nothing moves, or the feed counts as
+stale.
 
-The service runs as `office-presence` in ccawmunity's `docker-compose.yml`.
-Registrations and session state persist in a named Docker volume
-(`ccawmunity_office-data`).
+When the motion feed is fresh:
 
-```bash
-cd /home/sysadmin/ccawmunity
-docker compose up -d
-```
-
-The `dhcpd.leases` file is bind-mounted from `/tmp/morgana-dhcp.leases` on
-the host. If the file is missing the service returns empty results gracefully.
-
-### condor (pfSense)
-
-**One-time setup** — generate a dedicated SSH key and authorize it on yakko:
-
-```bash
-ssh-keygen -t ed25519 -C "condor-office-presence" \
-    -f /root/.ssh/office_presence_key -N ""
-```
-
-Add the public key to `sysadmin@yakko:~/.ssh/authorized_keys` with a
-command restriction:
-
-```
-command="cat > /tmp/morgana-dhcp.leases",restrict ssh-ed25519 <pubkey> condor-office-presence
-```
-
-Create `/root/.ssh/config_office_presence`:
-
-```
-Host yakko-office
-    HostName 141.218.143.78
-    User sysadmin
-    IdentityFile /root/.ssh/office_presence_key
-    IdentitiesOnly yes
-    StrictHostKeyChecking yes
-```
-
-Pre-accept yakko's host key:
-
-```bash
-ssh-keyscan -H 141.218.143.78 >> /root/.ssh/known_hosts
-```
-
-Install the push script at `/usr/local/bin/push-dhcp.sh`:
-
-```sh
-#!/bin/sh
-cat /var/lib/kea/dhcp4.leases | ssh -F /root/.ssh/config_office_presence yakko-office
-```
-
-> **Note:** pfSense 2.8+ uses Kea DHCP instead of ISC dhcpd. The lease file
-> moved from `/var/dhcpd/var/db/dhcpd.leases` to `/var/lib/kea/dhcp4.leases`
-> and uses CSV format instead of the old ISC config syntax.
-
-Make it executable:
-
-```bash
-chmod 700 /usr/local/bin/push-dhcp.sh
-```
-
-**Replace the 1-minute cron with a persistent 10-second daemon.**
-
-Install the rc.d script at `/usr/local/etc/rc.d/office_presence`:
-
-```sh
-#!/bin/sh
-#
-# PROVIDE: office_presence
-# REQUIRE: LOGIN
-# KEYWORD: shutdown
-
-. /etc/rc.subr
-
-name="office_presence"
-rcvar="${name}_enable"
-command="/usr/local/bin/push-dhcp-loop.sh"
-pidfile="/var/run/${name}.pid"
-start_cmd="${name}_start"
-stop_cmd="${name}_stop"
-
-office_presence_start() {
-    /usr/sbin/daemon -p "$pidfile" -r "$command"
-    echo "office_presence started"
-}
-
-office_presence_stop() {
-    if [ -f "$pidfile" ]; then
-        kill "$(cat "$pidfile")"
-        rm -f "$pidfile"
-    fi
-    echo "office_presence stopped"
-}
-
-load_rc_config "$name"
-: "${office_presence_enable:=NO}"
-run_rc_command "$1"
-```
-
-Install the loop script at `/usr/local/bin/push-dhcp-loop.sh`:
-
-```sh
-#!/bin/sh
-while true; do
-    /usr/local/bin/push-dhcp.sh 2>/dev/null
-    sleep 10
-done
-```
-
-Make both executable:
-
-```bash
-chmod 700 /usr/local/bin/push-dhcp-loop.sh
-chmod 755 /usr/local/etc/rc.d/office_presence
-```
-
-Enable and start:
-
-```
-# In /etc/rc.conf.local (or pfSense System > Advanced > rc.conf):
-office_presence_enable="YES"
-```
-
-```bash
-service office_presence start
-```
-
-Remove the old cron entry from `/usr/local/etc/cron.d/office-presence` if it exists.
+- If no device is present but there was motion in the last 15 minutes,
+  `$office` says that the sensor saw movement.
+- If people are present, `$office` adds the time of the last motion. A long
+  time with no motion suggests that a laptop was left behind.
 
 ## API
 
-| Method | Path    | Params       | Returns |
-|--------|---------|--------------|---------|
-| GET    | /plain  |              | `nick1 (2h 15m), nick2 (45m) - Unregistered: N` |
-| GET    | /json   |              | `{"registered": [{"nick": "...", "arrived": ts, "duration": "2h 15m"}], "others": N}` |
-| POST   | /reg    | nick, mac    | `success` or `failure` |
-| POST   | /dereg  | nick, mac    | `success` or `failure` |
-| POST   | /list   | nick         | `["mac1", "mac2"]` or `failure` |
+| Method | Path | Params | Returns |
+|---|---|---|---|
+| GET | `/plain` | | chat text, for example `In the office: alice (2h 15m). About 2 other people.` |
+| GET | `/gear` | | `Online: doorbot, printer. Offline: ledbox.` |
+| GET | `/json` | | members, estimate, gear, last motion and the age of each feed |
+| POST | `/reg` | `nick`, `mac` | `success`, or `failure` with status 400 |
+| POST | `/dereg` | `nick`, `mac` | `success` or `failure` |
+| POST | `/list` | `nick` | JSON list of MACs, or `failure` with status 400 |
+| GET | `/health` | | 200 when the data is fresh, 503 when not |
+| GET | `/metrics` | | Prometheus text format |
 
-Duration strings: `30s`, `45m`, `2h`, `2h 15m`
+## Settings
 
-## Configuration
+| Variable | Default | Meaning |
+|---|---|---|
+| `PRESENCE_FEED_DIR` | `/feed` | Feed folder (read only) |
+| `PRESENCE_DATA_DIR` | `data` | Registrations, gear list, history |
+| `PRESENCE_IGNORE_FILE` | `ignorelist.config` | MACs to ignore |
+| `PRESENCE_DEPART_AFTER` | `600` | Seconds with no sighting before a device is gone |
+| `PRESENCE_STALE_AFTER` | `900` | Age in seconds after which a feed is not used |
+| `PRESENCE_RETENTION_DAYS` | `30` | Days of history to keep |
+| `PRESENCE_PORT` | `5001` | HTTP port |
 
-**`ignorelist.config`** (optional) — one MAC per line, lines starting with
-`#` are comments. MACs listed here are excluded from all output including
-the unregistered count. Use this for permanent fixtures (servers, APs, etc.).
+## Setup
 
+### newyakko
+
+`host/presence/setup.sh` in `ccowmu/server-rebuild` sets up the receiving
+side. It makes the `presence` account, the feed folder and the sshd block,
+and installs `presence-receive` from this checkout. Run it once per sender
+key:
+
+```sh
+sudo host/presence/setup.sh --key albatross.pub --source albatross --from 141.218.0.0/16
+sudo host/presence/setup.sh --key condor.pub --source condor --from 141.218.0.0/16
 ```
-# office AP
-aa:bb:cc:dd:ee:ff
-# desktop in the corner
-11:22:33:44:55:66
+
+Each key can only run `presence-receive <source>`. Then start the container
+with the ccawmunity stack: `docker compose up -d --build office-presence`.
+
+### albatross (or another Linux host on the room LAN)
+
+```sh
+apt install arp-scan
+install -d -m 700 /etc/office-presence
+ssh-keygen -t ed25519 -N "" -C albatross-presence -f /etc/office-presence/id_ed25519
+cp senders/sender.conf.example /etc/office-presence/sender.conf   # then edit it
+install -m 755 senders/lan-scan /usr/local/bin/office-presence-scan
+cp senders/office-presence-ssh.service senders/office-presence-scan.service \
+   senders/office-presence-scan.timer /etc/systemd/system/
+systemctl enable --now office-presence-ssh.service office-presence-scan.timer
 ```
 
-**`data/registrations.config`** — auto-managed JSON file mapping MAC
-addresses to nicks. Do not edit by hand while the service is running.
+Without `arp-scan`, the script pings the /24 and reads the kernel ARP table.
 
-**`data/sessions.json`** — auto-managed JSON file recording current session
-arrival timestamps per MAC. Cleared when MACs depart. Do not edit by hand
-while the service is running.
+`office-presence-ssh.service` keeps one ssh connection open, and each scan
+sends its push over it. sshd on newyakko then sees a few logins a day, not
+one every 30 seconds. If the connection is down, the scan connects directly.
+condor does the same with `ControlPersist`.
+
+### condor (pfSense)
+
+Copy `senders/condor-push` and `senders/condor-setup` to condor, then run
+`sh condor-setup presence@<newyakko address>` as root. The script makes a key,
+installs the push script and adds a cron line to `config.xml`. It prints the
+line for `authorized_keys`.
+
+A pfSense reinstall keeps only `config.xml`. After a reinstall, the cron line
+is still there, but the script and the key are gone. Run `condor-setup` again.
+
+## Development
+
+```sh
+uv sync
+uv run pytest
+uv run ruff check . && uv run ruff format --check .
+shellcheck senders/presence-receive senders/lan-scan senders/condor-push senders/condor-setup
+```
+
+The tests use made-up MACs only. Do not commit real MACs or lease files.

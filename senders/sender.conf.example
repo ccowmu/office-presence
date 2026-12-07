@@ -1,0 +1,4 @@
+# /etc/office-presence/sender.conf for lan-scan
+PRESENCE_HOST=presence@cclub.cs.wmich.edu
+PRESENCE_KEY=/etc/office-presence/id_ed25519
+PRESENCE_IFACE=vmbr0

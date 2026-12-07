@@ -1,0 +1,16 @@
+[Unit]
+Description=Shared ssh connection for office presence pushes
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+EnvironmentFile=/etc/office-presence/sender.conf
+RuntimeDirectory=office-presence
+ExecStart=/usr/bin/ssh -N -i ${PRESENCE_KEY} -o BatchMode=yes -o IdentitiesOnly=yes \
+    -o ServerAliveInterval=30 -o ServerAliveCountMax=2 \
+    -o ControlMaster=yes -o ControlPath=/run/office-presence/cm ${PRESENCE_HOST}
+Restart=always
+RestartSec=30
+
+[Install]
+WantedBy=multi-user.target

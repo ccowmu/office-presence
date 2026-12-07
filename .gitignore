@@ -1,3 +1,9 @@
+__pycache__/
 *.pyc
+.venv/
+.pytest_cache/
+.ruff_cache/
 data/
-dhcp4.leases
+*.db
+*.feed
+.DS_Store

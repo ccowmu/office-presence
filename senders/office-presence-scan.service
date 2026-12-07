@@ -1,0 +1,9 @@
+[Unit]
+Description=Scan the room LAN for office presence
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/office-presence-scan
+TimeoutStartSec=25
