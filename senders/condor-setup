@@ -1,0 +1,33 @@
+#!/bin/sh
+# Install the presence push on condor (pfSense). Run it as root on condor:
+#   sh condor-setup <newyakko user@host>
+# A pfSense reinstall keeps only config.xml. The cron line survives, but
+# the script and the key do not. If the condor feeds go stale after a
+# reinstall, run this script again and add the new key on newyakko.
+set -eu
+
+host=${1:?usage: condor-setup user@host}
+here=$(dirname "$0")
+key=/root/.ssh/office_presence_key
+conf=/root/.ssh/office-presence.conf
+
+install -d -m 700 /root/.ssh
+[ -f "$key" ] || ssh-keygen -q -t ed25519 -N "" -C condor-presence -f "$key"
+cat >"$conf" <<EOF
+PRESENCE_HOST=$host
+PRESENCE_KEY=$key
+PRESENCE_LAN_PREFIX=192.168.1.
+EOF
+chmod 600 "$conf"
+install -m 700 "$here/condor-push" /usr/local/bin/office-presence-push
+ssh-keyscan -H "${host#*@}" >>/root/.ssh/known_hosts 2>/dev/null
+
+# The cron entry goes into config.xml, so it survives an upgrade.
+php -r '
+require_once("config.inc");
+require_once("services.inc");
+install_cron_job("/usr/local/bin/office-presence-push", true, "*");
+'
+
+echo "Add this line to the receiving account on newyakko:"
+printf 'command="/usr/local/bin/presence-receive condor",restrict %s\n' "$(cat "$key.pub")"

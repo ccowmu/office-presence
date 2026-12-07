@@ -1,0 +1,20 @@
+[project]
+name = "office-presence"
+version = "2.0.0"
+description = "Shows who is in the cclub office"
+requires-python = ">=3.12"
+dependencies = ["flask>=3.0", "waitress>=3.0"]
+
+[dependency-groups]
+dev = ["pytest>=8", "ruff>=0.8"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]

@@ -1,0 +1,48 @@
+#!/bin/bash
+# Scan the room LAN and push the devices that answer to newyakko.
+#
+# Settings come from /etc/office-presence/sender.conf (see sender.conf.example).
+# An empty scan is not pushed: a broken scan must not look like an empty room.
+set -euo pipefail
+
+conf=${PRESENCE_CONF:-/etc/office-presence/sender.conf}
+# shellcheck source=/dev/null
+. "$conf"
+: "${PRESENCE_HOST:?}" "${PRESENCE_KEY:?}" "${PRESENCE_IFACE:?}"
+
+scan() {
+	if command -v arp-scan >/dev/null; then
+		arp-scan --interface="$PRESENCE_IFACE" --localnet --quiet --plain \
+			--retry=3 --timeout=500 2>/dev/null
+		return
+	fi
+	# Fallback: ping each address to fill the ARP table, then read it.
+	local net
+	net=$(ip -4 -o addr show dev "$PRESENCE_IFACE" | awk '{print $4}' | head -1)
+	case $net in
+	*/24) ;;
+	*)
+		echo "lan-scan: install arp-scan for a non-/24 network ($net)" >&2
+		return 1
+		;;
+	esac
+	local prefix=${net%.*}
+	seq 1 254 | xargs -P 64 -I{} ping -c 1 -W 1 -n -q "$prefix.{}" >/dev/null 2>&1 || true
+	ip -4 neigh show dev "$PRESENCE_IFACE" nud reachable |
+		awk '$2 == "lladdr" {print $1, $3}'
+}
+
+result=$(scan)
+if [ -z "$result" ]; then
+	echo "lan-scan: the scan found no devices, nothing pushed" >&2
+	exit 1
+fi
+# Reuse the connection of office-presence-ssh.service if it is up,
+# so sshd logs few logins. Else connect directly.
+socket=${PRESENCE_CONTROL_DIR:-/run/office-presence}/cm
+mux=()
+if [ -S "$socket" ]; then
+	mux=(-o ControlMaster=no -o "ControlPath=$socket")
+fi
+printf '%s\n' "$result" | ssh -i "$PRESENCE_KEY" -o BatchMode=yes -o IdentitiesOnly=yes \
+	-o ConnectTimeout=10 ${mux[@]+"${mux[@]}"} "$PRESENCE_HOST" neighbors

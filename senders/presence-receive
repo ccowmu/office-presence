@@ -1,0 +1,44 @@
+#!/bin/sh
+# Store one feed push on newyakko.
+#
+# Use it as the forced command of a sender key:
+#   command="/usr/local/bin/presence-receive albatross",restrict ssh-ed25519 AAAA... albatross-presence
+# The sender names the feed kind as the ssh command:
+#   ssh -i key sysadmin@newyakko neighbors < scan.txt
+# The result is <feed dir>/<source>-<kind>.feed, replaced in one step.
+set -eu
+
+source=${1:-}
+kind=${SSH_ORIGINAL_COMMAND:-}
+dir=${PRESENCE_FEED_DIR:-/var/lib/office-presence/feed}
+max=${PRESENCE_MAX_BYTES:-1048576}
+
+case $source in
+'' | *[!a-z0-9]*)
+	echo "presence-receive: bad source name" >&2
+	exit 2
+	;;
+esac
+case $kind in
+leases | neighbors | gear | motion) ;;
+*)
+	echo "presence-receive: unknown feed kind" >&2
+	exit 2
+	;;
+esac
+
+tmp=$(mktemp "$dir/.$source-$kind.XXXXXX")
+trap 'rm -f "$tmp"' EXIT INT TERM
+head -c "$((max + 1))" >"$tmp"
+size=$(wc -c <"$tmp")
+if [ "$size" -gt "$max" ]; then
+	echo "presence-receive: feed is larger than $max bytes" >&2
+	exit 3
+fi
+if [ "$size" -eq 0 ]; then
+	echo "presence-receive: empty feed, old feed kept" >&2
+	exit 4
+fi
+chmod 644 "$tmp"
+mv -f "$tmp" "$dir/$source-$kind.feed"
+trap - EXIT INT TERM
