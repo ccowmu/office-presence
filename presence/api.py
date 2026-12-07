@@ -149,9 +149,9 @@ def create_app(service: Service) -> flask.Flask:
             return FAILURE
         result = service.correct(nick, int(raw))
         if result == "blind":
-            return "I can't see the office right now, so I can't learn from that.", 409
+            return "No office data right now. Try again later.", 409
         if result == "wait":
-            return "Thanks, but one correction each 10 minutes is enough.", 429
+            return "You already sent a count. Try again in 10 minutes.", 429
         return "Thanks. " + format_plain(service.snapshot(), time.time())
 
     @app.get("/health")

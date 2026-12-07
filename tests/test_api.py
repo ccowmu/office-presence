@@ -130,14 +130,14 @@ def test_snapshot_age_in_plain(env):
     for f in service.feed_dir.iterdir():
         os.utime(f, (old, old))
     service.poll_once()
-    assert client.get("/plain").text.startswith("I can't see the office right now.")
+    assert client.get("/plain").text.startswith("No office data")
 
 
 def test_a_hung_poller_makes_the_answers_blind(env):
     service, client, _ = env
     service.last_poll = time.time() - 120
-    assert client.get("/plain").text.startswith("I can't see the office right now.")
-    assert client.get("/gear").text.startswith("I can't see the office right now.")
+    assert client.get("/plain").text.startswith("No office data")
+    assert client.get("/gear").text.startswith("No office data")
     assert client.get("/json").get_json()["stale"] is True
     assert "office_presence_stale 1\n" in client.get("/metrics").text
 
@@ -180,3 +180,10 @@ def test_corrections_survive_a_restart(env, tmp_path):
     again = Service(service.feed_dir, data_dir, tmp_path / "ignorelist.config", Settings())
     again.poll_once()
     assert again.snapshot().estimate.value == pytest.approx(value)
+
+
+def test_count_replies_are_short(env):
+    _, client, _ = env
+    assert client.post("/count", data={"nick": "bob", "count": "3"}).text.startswith("Thanks. ")
+    r = client.post("/count", data={"nick": "bob", "count": "3"})
+    assert r.text == "You already sent a count. Try again in 10 minutes."
