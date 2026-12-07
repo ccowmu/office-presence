@@ -152,7 +152,7 @@ def create_app(service: Service) -> flask.Flask:
             return "No office data right now. Try again later.", 409
         if result == "wait":
             return "You already sent a count. Try again in 10 minutes.", 429
-        return "Thanks. " + format_plain(service.snapshot(), time.time())
+        return "Thanks, count saved."
 
     @app.get("/health")
     def health():

@@ -147,7 +147,7 @@ def test_a_correction_changes_the_estimate(env):
     before = client.get("/json").get_json()["estimate"]
     r = client.post("/count", data={"nick": "bob", "count": "4"})
     assert r.status_code == 200
-    assert "people" in r.text
+    assert r.text == "Thanks, count saved."
     after = client.get("/json").get_json()["estimate"]
     assert after["value"] > before["value"]
     assert "office_presence_corrections_total 1\n" in client.get("/metrics").text
@@ -184,6 +184,6 @@ def test_corrections_survive_a_restart(env, tmp_path):
 
 def test_count_replies_are_short(env):
     _, client, _ = env
-    assert client.post("/count", data={"nick": "bob", "count": "3"}).text.startswith("Thanks. ")
+    assert client.post("/count", data={"nick": "bob", "count": "3"}).text == "Thanks, count saved."
     r = client.post("/count", data={"nick": "bob", "count": "3"})
     assert r.text == "You already sent a count. Try again in 10 minutes."
