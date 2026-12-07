@@ -9,12 +9,14 @@ from dataclasses import replace
 from pathlib import Path
 
 from . import feeds as f
+from .estimate import Label, estimate, fit
 from .store import Store
 from .tracker import Catalog, Settings, Snapshot, Tracker
 
 log = logging.getLogger(__name__)
 
 POLL_TIMEOUT = 60.0  # no good poll this long = stale
+CORRECTION_GAP = 600.0  # one correction per nick in this time
 
 
 class Registry:
@@ -66,7 +68,9 @@ class Service:
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self.registry = Registry(self.data_dir / "registrations.config")
         self.gear_file = self.data_dir / "gear.config"
-        self.tracker = Tracker(Store(self.data_dir / "presence.db"), settings)
+        self.store = Store(self.data_dir / "presence.db")
+        self.tracker = Tracker(self.store, settings)
+        self.weights, self.sigma = fit(self._labels(), time.time())
         self.errors = 0
         self.bad_feeds: list[str] = []
         self.last_poll: float | None = None
@@ -102,6 +106,7 @@ class Service:
             bad: list[str] = []
             feeds = f.read_feed_dir(self.feed_dir, bad)
             snap = self.tracker.update(feeds, catalog, now)
+            snap = self._estimated(snap)
             feed_gear = {m for x in feeds if x.kind == "gear" for m in f.parse_gear(x.body)}
             reserved = set(gear) | catalog.ignore | feed_gear
         except Exception:
@@ -115,6 +120,32 @@ class Service:
             self.bad_feeds = bad
             self.reserved = reserved
             self.last_poll = now
+
+    def _labels(self) -> list[Label]:
+        return [Label(t, c, m, feats) for t, c, m, feats in self.store.labels()]
+
+    def _estimated(self, snap: Snapshot) -> Snapshot:
+        value = estimate(len(snap.members), snap.features, self.weights, self.sigma)
+        return replace(snap, estimate=value)
+
+    def correct(self, nick: str, count: int, now: float | None = None) -> str:
+        """Learn from a true count. Returns ok, blind or wait."""
+        now = time.time() if now is None else now
+        with self._poll_lock:
+            snap = self.snapshot(now)
+            if snap.stale:
+                return "blind"
+            last = self.store.last_label_by(nick)
+            if last is not None and now - last < CORRECTION_GAP:
+                return "wait"
+            self.store.add_label(now, count, len(snap.members), snap.features, nick)
+            self.weights, self.sigma = fit(self._labels(), now)
+            with self._lock:
+                self._snapshot = self._estimated(self._snapshot)
+        return "ok"
+
+    def corrections(self) -> int:
+        return len(self.store.labels())
 
     def run(self, interval: float = 5.0) -> None:
         while True:

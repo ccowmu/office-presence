@@ -32,9 +32,35 @@ def _people(n: int) -> str:
     return f"{n} {'person' if n == 1 else 'people'}"
 
 
+def _estimate_text(snap: Snapshot, now: float) -> str | None:
+    e = snap.estimate
+    if e is None:
+        return None
+    n = round(e.value)
+    spread = f" ({e.low} to {e.high})" if e.high > e.low else ""
+    names = ", ".join(f"{nick} ({duration(now - since)})" for nick, since in snap.members)
+    if names and (n > len(snap.members) or e.high > len(snap.members)):
+        text = f"In the office: {names}. About {_people(n)} in all{spread}."
+    elif names:
+        text = f"In the office: {names}."
+    elif n >= 1:
+        verb = "is" if n == 1 else "are"
+        text = f"About {_people(n)} {verb} in the office{spread}."
+    else:
+        return None
+    if snap.motion_last is not None:
+        text += f" Last motion {duration(now - snap.motion_last)} ago."
+    return text
+
+
 def format_plain(snap: Snapshot, now: float) -> str:
     if snap.stale:
         return _blind(snap, now)
+    if snap.estimate is not None:
+        text = _estimate_text(snap, now)
+        if text:
+            return text
+        snap = Snapshot(stale=False, updated=snap.updated, motion_last=snap.motion_last)
     names = ", ".join(f"{nick} ({duration(now - since)})" for nick, since in snap.members)
     if names and snap.others:
         other = "other person" if snap.others == 1 else "other people"

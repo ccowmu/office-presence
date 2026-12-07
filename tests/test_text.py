@@ -72,3 +72,33 @@ def test_gear_unknown():
 
 def test_gear_stale():
     assert format_gear(snap(stale=True, gear_online=["doorbot"]), NOW).startswith("I can't see")
+
+
+def est(value, low, high):
+    from presence.estimate import Estimate
+
+    return Estimate(value, low, high)
+
+
+def test_estimate_with_names():
+    s = snap(members=[("alice", NOW - 60)], estimate=est(4.2, 3, 5))
+    assert format_plain(s, NOW) == "In the office: alice (1m). About 4 people in all (3 to 5)."
+
+
+def test_estimate_without_names():
+    s = snap(estimate=est(2.9, 2, 4))
+    assert format_plain(s, NOW) == "About 3 people are in the office (2 to 4)."
+
+
+def test_estimate_of_one():
+    s = snap(estimate=est(1.0, 1, 1))
+    assert format_plain(s, NOW) == "About 1 person is in the office."
+
+
+def test_estimate_that_adds_nobody_to_the_names():
+    s = snap(members=[("alice", NOW - 60)], estimate=est(1.1, 1, 1))
+    assert format_plain(s, NOW) == "In the office: alice (1m)."
+
+
+def test_estimate_of_zero():
+    assert format_plain(snap(estimate=est(0.0, 0, 0)), NOW) == "Nobody is in the office."

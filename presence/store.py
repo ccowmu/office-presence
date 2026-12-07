@@ -6,6 +6,7 @@ stays in the same database, so the hash is stable across restarts.
 
 import hashlib
 import hmac
+import json
 import secrets
 import sqlite3
 import threading
@@ -22,6 +23,14 @@ CREATE TABLE IF NOT EXISTS sessions (
 );
 CREATE INDEX IF NOT EXISTS sessions_open ON sessions (open, device);
 CREATE INDEX IF NOT EXISTS sessions_last_seen ON sessions (last_seen);
+CREATE TABLE IF NOT EXISTS labels (
+    id INTEGER PRIMARY KEY,
+    time REAL NOT NULL,
+    count INTEGER NOT NULL,
+    members INTEGER NOT NULL,
+    features TEXT NOT NULL,
+    who TEXT NOT NULL
+);
 """
 
 
@@ -77,6 +86,28 @@ class Store:
                 " WHERE last_seen >= ? ORDER BY start, id",
                 (since,),
             ).fetchall()
+
+    def add_label(self, time: float, count: int, members: int, features: dict, who: str) -> None:
+        """Store a correction. `who` is kept as a keyed hash."""
+        with self._lock, self._db:
+            self._db.execute(
+                "INSERT INTO labels (time, count, members, features, who) VALUES (?, ?, ?, ?, ?)",
+                (time, count, members, json.dumps(features), self.device_id(who)),
+            )
+
+    def labels(self) -> list[tuple[float, int, int, dict]]:
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT time, count, members, features FROM labels ORDER BY time"
+            ).fetchall()
+        return [(t, c, m, json.loads(f)) for t, c, m, f in rows]
+
+    def last_label_by(self, who: str) -> float | None:
+        with self._lock:
+            row = self._db.execute(
+                "SELECT MAX(time) FROM labels WHERE who = ?", (self.device_id(who),)
+            ).fetchone()
+        return row[0] if row else None
 
     def prune(self, before: float) -> None:
         with self._lock, self._db:

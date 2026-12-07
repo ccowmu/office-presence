@@ -200,3 +200,52 @@ def test_leases_do_not_hold_a_device_when_a_scan_is_fresh(store, catalog):
     leases = Feed("condor-leases", "condor", "leases", t, body)
     snap = tr.update([scan(t), leases], catalog, t)
     assert snap.members == []
+
+
+def lease_feed(now, **hosts):
+    rows = "".join(
+        f"192.168.1.{50 + i},{mac},,600,{int(now + 300)},1,0,0,{name},0,,0\n"
+        for i, (name, mac) in enumerate(hosts.items())
+    )
+    header = (
+        "address,hwaddr,client_id,valid_lifetime,expire,subnet_id,"
+        "fqdn_fwd,fqdn_rev,hostname,state,user_context,pool_id\n"
+    )
+    return Feed("condor-leases", "condor", "leases", now, header + rows)
+
+
+def test_features_phone_with_companions(store, catalog):
+    snap = make(store).update(
+        [scan(T0, PHONE, LAPTOP), lease_feed(T0, iphone=PHONE, mac=LAPTOP)], catalog, T0
+    )
+    assert snap.features == {"phones": 1, "lone": 0, "companions": 1, "occupied": 1}
+
+
+def test_features_lone_laptop(store, catalog):
+    tr = make(store)
+    tr.update([scan(T0, PHONE)], catalog, T0)
+    t = T0 + 3600
+    feeds = [scan(t, PHONE, LAPTOP), lease_feed(t, iphone=PHONE, **{"laptop-x": LAPTOP})]
+    snap = tr.update(feeds, catalog, t)
+    assert snap.features["phones"] == 1
+    assert snap.features["lone"] == 1
+
+
+def test_a_member_device_anchors_companions(store, catalog):
+    snap = make(store).update(
+        [scan(T0, ALICE, ALICE_LAPTOP), lease_feed(T0, **{"laptop-a": ALICE_LAPTOP})],
+        catalog,
+        T0,
+    )
+    assert snap.features == {"phones": 0, "lone": 0, "companions": 1, "occupied": 1}
+
+
+def test_unknown_type_without_anchor_is_lone(store, catalog):
+    snap = make(store).update([scan(T0, PHONE)], catalog, T0)
+    assert snap.features == {"phones": 0, "lone": 1, "companions": 0, "occupied": 1}
+
+
+def test_motion_alone_marks_occupied(store, catalog):
+    motion = Feed("room-motion", "room", "motion", T0, f"door {T0 - 60}\n")
+    snap = make(store).update([scan(T0), motion], catalog, T0)
+    assert snap.features == {"phones": 0, "lone": 0, "companions": 0, "occupied": 1}
