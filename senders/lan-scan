@@ -37,6 +37,13 @@ if [ -z "$result" ]; then
 	echo "lan-scan: the scan found no devices, nothing pushed" >&2
 	exit 1
 fi
+# A scan never lists the host that runs it.
+self_ip=$(ip -4 -o addr show dev "$PRESENCE_IFACE" | awk '{print $4}' | head -1)
+self_mac=$(ip -o link show dev "$PRESENCE_IFACE" |
+	awk '{for (i = 1; i < NF; i++) if ($i == "link/ether") print $(i + 1)}')
+if [ -n "$self_mac" ]; then
+	result+=$'\n'"${self_ip%/*} $self_mac"
+fi
 # Reuse the connection of office-presence-ssh.service if it is up,
 # so sshd logs few logins. Else connect directly.
 socket=${PRESENCE_CONTROL_DIR:-/run/office-presence}/cm

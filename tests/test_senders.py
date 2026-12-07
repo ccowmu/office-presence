@@ -100,3 +100,24 @@ def test_lan_scan_reuses_a_live_connection(tmp_path):
     shutil.rmtree(control)
     assert result.returncode == 0, result.stderr
     assert f"ControlPath={control}/cm" in (out / "args").read_text()
+
+
+def test_lan_scan_reports_its_own_host(tmp_path):
+    bin_dir, out, env = setup(tmp_path)
+    (tmp_path / "conf").write_text("PRESENCE_HOST=h\nPRESENCE_KEY=k\nPRESENCE_IFACE=vmbr0\n")
+    stub(bin_dir, "arp-scan", 'printf "192.168.1.1\\taa:00:00:00:00:01\\n"\n')
+    stub(
+        bin_dir,
+        "ip",
+        'case "$*" in\n'
+        '*link*) echo "5: vmbr0: <UP> mtu 1500 link/ether aa:00:00:00:00:0f";;\n'
+        '*addr*) echo "5: vmbr0 inet 192.168.1.246/24";;\n'
+        "esac\n",
+    )
+    result = subprocess.run(
+        ["bash", str(SENDERS / "lan-scan")], env=env, capture_output=True, check=False
+    )
+    assert result.returncode == 0, result.stderr
+    assert (out / "neighbors").read_text() == (
+        "192.168.1.1\taa:00:00:00:00:01\n192.168.1.246 aa:00:00:00:00:0f\n"
+    )
