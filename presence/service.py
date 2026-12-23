@@ -9,7 +9,7 @@ from dataclasses import replace
 from pathlib import Path
 
 from . import feeds as f
-from .estimate import Label, estimate, fit
+from .estimate import Estimate, Label, estimate, fit
 from .store import Store
 from .tracker import Catalog, Settings, Snapshot, Tracker
 
@@ -17,6 +17,13 @@ log = logging.getLogger(__name__)
 
 POLL_TIMEOUT = 60.0  # no good poll this long = stale
 CORRECTION_GAP = 600.0  # one correction per nick in this time
+CORRECTION_HOLD = 3600.0  # a correction is shown this long
+
+
+def _replace(path: Path, data: object) -> None:
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data))
+    os.replace(tmp, path)
 
 
 class Registry:
@@ -61,13 +68,24 @@ class Registry:
 
 
 class Service:
-    def __init__(self, feed_dir: Path, data_dir: Path, ignore_file: Path, settings: Settings):
+    def __init__(
+        self,
+        feed_dir: Path,
+        data_dir: Path,
+        ignore_file: Path,
+        settings: Settings,
+        out_dir: Path | None = None,
+    ):
         self.feed_dir = Path(feed_dir)
         self.data_dir = Path(data_dir)
         self.ignore_file = Path(ignore_file)
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self.registry = Registry(self.data_dir / "registrations.config")
         self.gear_file = self.data_dir / "gear.config"
+        # What the room may read back
+        self.out_file = Path(out_dir) / "count.json" if out_dir else None
+        self.correction_file = self.data_dir / "correction.json"
+        self._correction, self._applied = self._load_correction()
         self.store = Store(self.data_dir / "presence.db")
         self.tracker = Tracker(self.store, settings)
         self.weights, self.sigma = fit(self._labels(), time.time())
@@ -105,8 +123,13 @@ class Service:
             )
             bad: list[str] = []
             feeds = f.read_feed_dir(self.feed_dir, bad)
+            counts = [x for x in feeds if x.kind == "count"]
+            feeds = [x for x in feeds if x.kind != "count"]
             snap = self.tracker.update(feeds, catalog, now)
-            snap = self._estimated(snap)
+            for x in counts:
+                self._apply_feed(x, snap, now)
+            model = self._estimated(snap)
+            snap = self._corrected(model, now)
             feed_gear = {m for x in feeds if x.kind == "gear" for m in f.parse_gear(x.body)}
             reserved = set(gear) | catalog.ignore | feed_gear
         except Exception:
@@ -120,6 +143,7 @@ class Service:
             self.bad_feeds = bad
             self.reserved = reserved
             self.last_poll = now
+        self._write_out(model, now)
 
     def _labels(self) -> list[Label]:
         return [Label(t, c, m, feats) for t, c, m, feats in self.store.labels()]
@@ -129,7 +153,7 @@ class Service:
         return replace(snap, estimate=value)
 
     def correct(self, nick: str, count: int, now: float | None = None) -> str:
-        """Learn from a true count. Returns ok, blind or wait."""
+        """Learn from a true count, and show it. Returns ok, blind or wait."""
         now = time.time() if now is None else now
         with self._poll_lock:
             snap = self.snapshot(now)
@@ -138,11 +162,82 @@ class Service:
             last = self.store.last_label_by(nick)
             if last is not None and now - last < CORRECTION_GAP:
                 return "wait"
-            self.store.add_label(now, count, len(snap.members), snap.features, nick)
-            self.weights, self.sigma = fit(self._labels(), now)
+            self._learn(nick, count, snap, now)
+            self._hold(nick, count, now, now)
+            model = self._estimated(snap)
             with self._lock:
-                self._snapshot = self._estimated(self._snapshot)
+                self._snapshot = self._corrected(model, now)
+        self._write_out(model, now)
         return "ok"
+
+    def _learn(self, nick: str, count: int, snap: Snapshot, now: float) -> None:
+        self.store.add_label(now, count, len(snap.members), snap.features, nick)
+        self.weights, self.sigma = fit(self._labels(), now)
+
+    # The shown correction
+
+    def correction(self, now: float | None = None) -> dict | None:
+        now = time.time() if now is None else now
+        c = self._correction
+        return c if c and now < c["until"] else None
+
+    def _load_correction(self) -> tuple[dict | None, dict[str, float]]:
+        try:
+            data = json.loads(self.correction_file.read_text())
+            return data["correction"], data["applied"]
+        except (OSError, ValueError, KeyError, TypeError):
+            return None, {}
+
+    def _hold(self, nick: str, count: int | None, at: float, now: float) -> None:
+        self._correction = (
+            None
+            if count is None
+            else {"count": count, "by": nick, "at": at, "until": now + CORRECTION_HOLD}
+        )
+        _replace(self.correction_file, {"correction": self._correction, "applied": self._applied})
+
+    def _apply_feed(self, feed: f.Feed, snap: Snapshot, now: float) -> None:
+        """A correction from the room. Each one counts one time."""
+        got = f.parse_count(feed.body)
+        if got is None or now - feed.updated > CORRECTION_HOLD:
+            return
+        count, nick, at = got
+        if self._applied.get(feed.source) == at:
+            return
+        self._applied[feed.source] = at
+        at = min(at, now)  # a wrong clock
+        newest = self._correction["at"] if self._correction else 0.0
+        if at < newest:
+            return
+        last = self.store.last_label_by(nick)
+        if count is not None and not snap.stale and (not last or now - last >= CORRECTION_GAP):
+            self._learn(nick, count, snap, now)
+        self._hold(nick, count, at, feed.updated)
+
+    def _corrected(self, snap: Snapshot, now: float) -> Snapshot:
+        c = self.correction(now)
+        if c is None:
+            return snap
+        n = c["count"]
+        return replace(snap, estimate=Estimate(float(n), n, n))
+
+    def _write_out(self, model: Snapshot, now: float) -> None:
+        """The estimate for the room. No names of the people there."""
+        if self.out_file is None or model.stale or model.estimate is None:
+            return
+        e = model.estimate
+        body = {
+            "at": now,
+            "value": round(e.value, 2),
+            "low": e.low,
+            "high": e.high,
+            "correction": self.correction(now),
+        }
+        try:
+            _replace(self.out_file, body)
+            self.out_file.chmod(0o644)
+        except OSError as err:
+            log.warning("cannot write %s: %s", self.out_file, err)
 
     def corrections(self) -> int:
         return len(self.store.labels())

@@ -1,0 +1,112 @@
+#!/usr/bin/env python3
+"""Keep one head count for the room page and for `$office`.
+
+It runs on room-core. It sends the correction that the room page wrote, and
+reads the estimate and the corrections of the chat back.
+
+Settings (environment, or /etc/office-presence/sender.conf through the unit):
+  PRESENCE_HOST      user@host of the presence account on newyakko
+  PRESENCE_KEY       private key that can only run presence-receive
+  PRESENCE_COUNT_IN  file of the room page: {"count": 4, "by": "nick", "at": 1.0}
+  PRESENCE_COUNT_OUT file for the room page, the output of `presence-receive state`
+"""
+
+import json
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+LOOK_EVERY = 1.0  # seconds, for a new correction
+READ_EVERY = 20.0  # seconds, for the count of the chat
+TAKES = 6.0  # seconds until the service has a new correction
+KEEP = 3600.0  # an older correction is not sent
+MAX_BYTES = 4096
+
+
+def ssh(kind: str, body: bytes | None = None) -> bytes | None:
+    """Run one command of presence-receive. None if it failed."""
+    cmd = [
+        "ssh",
+        *("-i", os.environ["PRESENCE_KEY"]),
+        *("-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes", "-o", "ConnectTimeout=10"),
+        # One login for many pushes
+        *("-o", "ControlMaster=auto", "-o", "ControlPersist=120"),
+        *("-o", f"ControlPath={os.environ.get('RUNTIME_DIRECTORY', '/tmp')}/%C"),
+        os.environ["PRESENCE_HOST"],
+        kind,
+    ]
+    try:
+        run = subprocess.run(cmd, input=body or b"", capture_output=True, timeout=30, check=False)
+    except (OSError, subprocess.TimeoutExpired) as err:
+        print(f"office-count: ssh failed ({err})", file=sys.stderr)
+        return None
+    if run.returncode != 0:
+        print(f"office-count: {kind}: ssh exit {run.returncode}", file=sys.stderr)
+        return None
+    return run.stdout
+
+
+def correction(path: Path) -> tuple[bytes, float] | None:
+    """The correction of the room page and its time."""
+    try:
+        body = path.read_bytes()
+        data = json.loads(body)
+        return (body, float(data["at"])) if len(body) <= MAX_BYTES else None
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def store(body: bytes, path: Path) -> bool:
+    try:
+        ok = len(body) <= MAX_BYTES and isinstance(json.loads(body), dict)
+    except ValueError:
+        ok = False
+    if not ok:
+        print("office-count: bad answer, old count kept", file=sys.stderr)
+        return False
+    tmp = path.with_name(f".{path.name}.tmp")
+    tmp.write_bytes(body)
+    tmp.chmod(0o644)
+    tmp.replace(path)
+    return True
+
+
+class Link:
+    def __init__(self, source: Path, target: Path, run=ssh, clock=time.time) -> None:
+        self.source, self.target, self.run, self.clock = source, target, run, clock
+        self.sent = 0.0
+        self.next_send = 0.0
+        self.next_read = 0.0
+
+    def step(self) -> None:
+        now = self.clock()
+        got = correction(self.source)
+        new = got and got[1] != self.sent and now - got[1] < KEEP
+        if new and now >= self.next_send:
+            if self.run("count", got[0]) is None:
+                self.next_send = now + READ_EVERY
+            else:
+                self.sent = got[1]
+                self.next_read = now + TAKES
+        if now >= self.next_read:
+            self.next_read = now + READ_EVERY
+            answer = self.run("state")
+            if answer:
+                store(answer, self.target)
+
+
+def main() -> int:
+    names = ("PRESENCE_HOST", "PRESENCE_KEY", "PRESENCE_COUNT_IN", "PRESENCE_COUNT_OUT")
+    if missing := [n for n in names if not os.environ.get(n)]:
+        print(f"office-count: set {', '.join(missing)}", file=sys.stderr)
+        return 2
+    link = Link(Path(os.environ[names[2]]), Path(os.environ[names[3]]))
+    while True:
+        link.step()
+        time.sleep(LOOK_EVERY)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

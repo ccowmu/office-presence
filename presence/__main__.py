@@ -25,6 +25,7 @@ def main() -> None:
         data_dir=Path(env("PRESENCE_DATA_DIR", "data")),
         ignore_file=Path(env("PRESENCE_IGNORE_FILE", "ignorelist.config")),
         settings=settings,
+        out_dir=Path(out) if (out := env("PRESENCE_OUT_DIR")) else None,
     )
     service.poll_once()
     threading.Thread(target=service.run, name="poller", daemon=True).start()

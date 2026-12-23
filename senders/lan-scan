@@ -3,12 +3,27 @@
 #
 # Settings come from /etc/office-presence/sender.conf (see sender.conf.example).
 # An empty scan is not pushed: a broken scan must not look like an empty room.
+#
+# Local mode: if PRESENCE_LOCAL_DIR is set, the scan goes to
+# $PRESENCE_LOCAL_DIR/<source>-neighbors.feed on this host, not over ssh.
 set -euo pipefail
 
 conf=${PRESENCE_CONF:-/etc/office-presence/sender.conf}
 # shellcheck source=/dev/null
 . "$conf"
-: "${PRESENCE_HOST:?}" "${PRESENCE_KEY:?}" "${PRESENCE_IFACE:?}"
+: "${PRESENCE_IFACE:?}"
+local_dir=${PRESENCE_LOCAL_DIR:-}
+if [ -n "$local_dir" ]; then
+	src=${PRESENCE_SOURCE:-$(hostname -s | tr '[:upper:]' '[:lower:]' | tr -cd 'a-z0-9')}
+	case $src in
+	'' | *[!a-z0-9]*)
+		echo "lan-scan: PRESENCE_SOURCE must be lower-case letters and digits" >&2
+		exit 2
+		;;
+	esac
+else
+	: "${PRESENCE_HOST:?}" "${PRESENCE_KEY:?}"
+fi
 
 scan() {
 	if command -v arp-scan >/dev/null; then
@@ -43,6 +58,16 @@ self_mac=$(ip -o link show dev "$PRESENCE_IFACE" |
 	awk '{for (i = 1; i < NF; i++) if ($i == "link/ether") print $(i + 1)}')
 if [ -n "$self_mac" ]; then
 	result+=$'\n'"${self_ip%/*} $self_mac"
+fi
+if [ -n "$local_dir" ]; then
+	# Same file that presence-receive writes, replaced in one step.
+	tmp=$(mktemp "$local_dir/.$src-neighbors.XXXXXX")
+	trap 'rm -f "$tmp"' EXIT
+	printf '%s\n' "$result" >"$tmp"
+	chmod 644 "$tmp"
+	mv -f "$tmp" "$local_dir/$src-neighbors.feed"
+	trap - EXIT
+	exit 0
 fi
 # Reuse the connection of office-presence-ssh.service if it is up,
 # so sshd logs few logins. Else connect directly.
