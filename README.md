@@ -109,6 +109,8 @@ weights again:
 - The spread of the corrections gives the range, for example "About 4 people (3-5)".
 - One correction per person each 10 minutes. No correction is stored while
   the data is stale.
+- `$office` shows the corrected count for 1 hour. The room page can send a
+  correction too, and can end one.
 
 The weights and the corrections count are in `/json` and `/metrics`.
 
@@ -146,7 +148,7 @@ When the motion feed is fresh:
 | POST | `/reg` | `nick`, `mac` | `success`, or `failure` with status 400 |
 | POST | `/dereg` | `nick`, `mac` | `success` or `failure` |
 | POST | `/list` | `nick` | JSON list of MACs, or `failure` with status 400 |
-| POST | `/count` | `nick`, `count` | the new estimate; 400 for a bad count, 409 when blind, 429 when too soon |
+| POST | `/count` | `nick`, `count` | a short text; 400 for a bad count, 409 when blind, 429 when too soon |
 | GET | `/health` | | 200 when the data is fresh, 503 when not |
 | GET | `/metrics` | | Prometheus text format |
 
@@ -161,6 +163,7 @@ When the motion feed is fresh:
 | `PRESENCE_STALE_AFTER` | `900` | Age in seconds after which a feed is not used |
 | `PRESENCE_RETENTION_DAYS` | `30` | Days of history to keep |
 | `PRESENCE_PORT` | `5001` | HTTP port |
+| `PRESENCE_OUT_DIR` | none | Folder for `count.json`, the head count for the room |
 
 ## Setup
 
@@ -253,6 +256,41 @@ it the folder through a bind mount, not the file:
 for user 10001, the user of the api container. Do not touch the file more
 than once each 5 seconds, because systemd stops a unit that starts too often.
 
+### One head count
+
+The room page and `$office` show the same head count. `office-count` on
+room-core sends a correction from the room page to newyakko, and reads the
+estimate and the corrections of the chat back each 20 seconds. A correction
+holds for 1 hour. The newest one counts.
+
+1. On newyakko, make the folder for the answer. The container of
+   office-presence writes `count.json` there (`PRESENCE_OUT_DIR=/out`):
+
+   ```sh
+   install -d -m 755 /var/lib/office-presence/out
+   ```
+
+2. On room-core, make a key, and install it on newyakko with
+   `host/presence/setup.sh --key roomcore.pub --source roomcore --from <address>`:
+
+   ```sh
+   ssh-keygen -t ed25519 -N "" -C roomcore-presence -f /etc/office-presence/id_ed25519
+   ```
+
+3. On room-core, set `PRESENCE_HOST`, `PRESENCE_KEY`, `PRESENCE_COUNT_IN` and
+   `PRESENCE_COUNT_OUT` in `/etc/office-presence/sender.conf`. Then install
+   the service:
+
+   ```sh
+   install -m 755 senders/office-count /usr/local/bin/office-count
+   cp senders/office-count.service /etc/systemd/system/
+   systemctl daemon-reload
+   systemctl enable --now office-count.service
+   ```
+
+`count.json` holds the estimate, its range, the last correction and the nick
+of its sender. It holds no names of the people in the office.
+
 ### Registrations
 
 Registrations stay on newyakko, because `$office -r` writes them there.
@@ -312,7 +350,7 @@ uv sync
 uv run pytest
 uv run ruff check . && uv run ruff format --check .
 shellcheck senders/presence-receive senders/lan-scan senders/condor-push senders/condor-setup
-uv run ruff check senders/registrations-export senders/registrations-pull
+uv run ruff check senders/registrations-export senders/registrations-pull senders/office-count
 ```
 
 The tests use made-up MACs only. Do not commit real MACs or lease files.

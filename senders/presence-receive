@@ -6,12 +6,14 @@
 # The sender names the feed kind as the ssh command:
 #   ssh -i key sysadmin@newyakko neighbors < scan.txt
 # The result is <feed dir>/<source>-<kind>.feed, replaced in one step.
+# The kind "state" stores nothing. It prints the head count of the service.
 set -eu
 
 source=${1:-}
 kind=${SSH_ORIGINAL_COMMAND:-}
 dir=${PRESENCE_FEED_DIR:-/var/lib/office-presence/feed}
 max=${PRESENCE_MAX_BYTES:-1048576}
+out=${PRESENCE_OUT_DIR:-/var/lib/office-presence/out}
 
 case $source in
 '' | *[!a-z0-9]*)
@@ -20,7 +22,8 @@ case $source in
 	;;
 esac
 case $kind in
-leases | neighbors | gear | motion) ;;
+leases | neighbors | gear | motion | count) ;;
+state) exec cat "$out/count.json" ;;
 *)
 	echo "presence-receive: unknown feed kind" >&2
 	exit 2

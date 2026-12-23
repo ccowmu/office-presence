@@ -11,3 +11,7 @@ PRESENCE_IFACE=vmbr0
 #PRESENCE_REG_HOST=presence-reg@cclub.cs.wmich.edu
 #PRESENCE_REG_KEY=/etc/office-presence/registrations_ed25519
 #PRESENCE_DATA_DIR=/var/lib/office-presence/data
+# office-count: one head count for the room page and the chat. It uses
+# PRESENCE_HOST and PRESENCE_KEY.
+#PRESENCE_COUNT_IN=/run/office-presence/count.json
+#PRESENCE_COUNT_OUT=/var/lib/office-presence/feed/office-count.json

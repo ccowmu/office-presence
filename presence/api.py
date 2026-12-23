@@ -1,16 +1,14 @@
 """HTTP API for the bot and for Prometheus."""
 
-import re
 import time
 
 import flask
 
-from .feeds import normalize_mac
+from .feeds import MAX_COUNT, NICK, normalize_mac
 from .service import Service
 from .text import duration, format_gear, format_plain
 
 FAILURE = ("failure", 400)
-_NICK = re.compile(r"^[A-Za-z0-9._=/-]{1,64}$")  # Matrix localpart characters
 
 
 def _metrics(service: Service) -> str:
@@ -82,7 +80,7 @@ def create_app(service: Service) -> flask.Flask:
     def form_mac_nick():
         mac = normalize_mac(flask.request.form.get("mac", ""))
         nick = flask.request.form.get("nick", "")
-        return mac, nick if _NICK.match(nick) else None
+        return mac, nick if NICK.match(nick) else None
 
     @app.get("/plain")
     def plain():
@@ -112,6 +110,7 @@ def create_app(service: Service) -> flask.Flask:
                 if snap.estimate
                 else None
             ),
+            correction=service.correction(),
             features=snap.features,
             weights={k: round(v, 3) for k, v in service.weights.items()},
             gear={"online": snap.gear_online, "offline": snap.gear_offline},
@@ -145,7 +144,7 @@ def create_app(service: Service) -> flask.Flask:
     def count():
         _, nick = form_mac_nick()
         raw = flask.request.form.get("count", "")
-        if not nick or not raw.isdigit() or int(raw) > 100:
+        if not nick or not raw.isdigit() or int(raw) > MAX_COUNT:
             return FAILURE
         result = service.correct(nick, int(raw))
         if result == "blind":

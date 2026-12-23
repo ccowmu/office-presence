@@ -6,12 +6,16 @@ modification time is the time of the push. The sender clock is not used.
 
 import csv
 import io
+import json
+import math
 import re
 from dataclasses import dataclass
 from pathlib import Path
 
-KINDS = ("leases", "neighbors", "gear", "motion")
+KINDS = ("leases", "neighbors", "gear", "motion", "count")
 PRESENCE_KINDS = ("leases", "neighbors")
+MAX_COUNT = 100
+NICK = re.compile(r"^[A-Za-z0-9._=/-]{1,64}$")  # Matrix localpart characters
 
 _FEED_NAME = re.compile(r"^([a-z0-9]+)-(" + "|".join(KINDS) + r")\.feed$")
 _HEX = "[0-9a-fA-F]"
@@ -134,6 +138,20 @@ def parse_motion(body: str) -> dict[str, float]:
         except ValueError:
             continue
     return motion
+
+
+def parse_count(body: str) -> tuple[int | None, str, float] | None:
+    """Return (count, nick, time) of a correction. A count of None ends one."""
+    try:
+        data = json.loads(body)
+        count, by, at = data["count"], data["by"], float(data["at"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    if count is not None and (type(count) is not int or not 0 <= count <= MAX_COUNT):
+        return None
+    if not math.isfinite(at) or not isinstance(by, str) or not NICK.match(by):
+        return None
+    return count, by, at
 
 
 def read_mac_list(path: Path) -> set[str]:

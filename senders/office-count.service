@@ -1,0 +1,14 @@
+[Unit]
+Description=One head count for the room page and the chat
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+EnvironmentFile=/etc/office-presence/sender.conf
+ExecStart=/usr/local/bin/office-count
+RuntimeDirectory=office-count
+Restart=always
+RestartSec=30
+
+[Install]
+WantedBy=multi-user.target
