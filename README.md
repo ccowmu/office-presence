@@ -209,6 +209,102 @@ line for `authorized_keys`.
 A pfSense reinstall keeps only `config.xml`. After a reinstall, the cron line
 is still there, but the script and the key are gone. Run `condor-setup` again.
 
+## Room instance
+
+room-core runs a second office-presence container with the same image. It
+works when newyakko is down. room-core scans the room LAN itself and writes
+the scan to its own feed folder. It does not push to newyakko.
+
+### Scan
+
+1. Install the scan on room-core:
+
+   ```sh
+   apt install arp-scan
+   install -d -m 700 /etc/office-presence
+   install -d /var/lib/office-presence/feed /var/lib/office-presence/data
+   cp senders/sender.conf.example /etc/office-presence/sender.conf
+   install -m 755 senders/lan-scan /usr/local/bin/office-presence-scan
+   ```
+
+2. In `/etc/office-presence/sender.conf`, set `PRESENCE_IFACE`,
+   `PRESENCE_LOCAL_DIR=/var/lib/office-presence/feed` and
+   `PRESENCE_SOURCE=roomcore`. The source name can only have lower-case
+   letters and digits. The default is the host name without other characters.
+3. Install the trigger folder, the units and the fast timer:
+
+   ```sh
+   cp senders/office-presence.tmpfiles /etc/tmpfiles.d/office-presence.conf
+   systemd-tmpfiles --create /etc/tmpfiles.d/office-presence.conf
+   cp senders/office-presence-scan.service senders/office-presence-scan.path \
+      senders/office-presence-scan-fast.timer /etc/systemd/system/
+   systemctl daemon-reload
+   systemctl enable --now office-presence-scan.path office-presence-scan-fast.timer
+   ```
+
+The scan writes `roomcore-neighbors.feed` through a temporary file, in the
+same format as `presence-receive`. The fast timer scans each 15 seconds. Do
+not enable `office-presence-scan.timer` on the same host.
+
+`office-presence-scan.path` starts a scan when `/run/office-presence/scan-now`
+changes. The cclub-os api container touches this file after a door event. Give
+it the folder through a bind mount, not the file:
+`/run/office-presence:/run/office-presence`. The tmpfiles line makes the file
+for user 10001, the user of the api container. Do not touch the file more
+than once each 5 seconds, because systemd stops a unit that starts too often.
+
+### Registrations
+
+Registrations stay on newyakko, because `$office -r` writes them there.
+room-core copies them each 10 minutes over ssh. The key of room-core can only
+run `registrations-export`. If newyakko is down, the last copy stays in use.
+
+1. On room-core, make the key:
+
+   ```sh
+   ssh-keygen -t ed25519 -N "" -C room-core-registrations \
+      -f /etc/office-presence/registrations_ed25519
+   ```
+
+2. On newyakko, install the export script and add the public key to the
+   `authorized_keys` of the account in `PRESENCE_REG_HOST`. Put the data
+   folder of the office-presence container in the `command=` part:
+
+   ```sh
+   install -m 755 senders/registrations-export /usr/local/bin/registrations-export
+   ```
+
+   ```
+   command="/usr/local/bin/registrations-export /path/to/office-presence/data",restrict ssh-ed25519 AAAA... room-core-registrations
+   ```
+
+   The account must be able to read `registrations.config` in that folder.
+3. On room-core, set `PRESENCE_REG_HOST`, `PRESENCE_REG_KEY` and
+   `PRESENCE_DATA_DIR=/var/lib/office-presence/data` in
+   `/etc/office-presence/sender.conf`. Then install the pull:
+
+   ```sh
+   install -m 755 senders/registrations-pull /usr/local/bin/office-presence-registrations-pull
+   cp senders/office-presence-registrations.service \
+      senders/office-presence-registrations.timer /etc/systemd/system/
+   systemctl daemon-reload
+   systemctl enable --now office-presence-registrations.timer
+   ```
+
+The export prints one `<mac> <nick>` line per registration and an end line
+with the count. The pull checks each line and the count. Then it replaces
+`registrations.config` in one step, with mode 600. If ssh fails or the output
+is bad, the old copy stays.
+
+The room copy is read only. Do not send `/reg` or `/dereg` to the room
+instance, because the next pull replaces the file.
+
+### Container
+
+Start the room container with `/var/lib/office-presence/feed` as `/feed` (read
+only) and `/var/lib/office-presence/data` as the data folder
+(`PRESENCE_DATA_DIR`).
+
 ## Development
 
 ```sh
@@ -216,6 +312,7 @@ uv sync
 uv run pytest
 uv run ruff check . && uv run ruff format --check .
 shellcheck senders/presence-receive senders/lan-scan senders/condor-push senders/condor-setup
+uv run ruff check senders/registrations-export senders/registrations-pull
 ```
 
 The tests use made-up MACs only. Do not commit real MACs or lease files.

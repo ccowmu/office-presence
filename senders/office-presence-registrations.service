@@ -1,0 +1,10 @@
+[Unit]
+Description=Copy the office registrations from newyakko
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/office-presence/sender.conf
+ExecStart=/usr/local/bin/office-presence-registrations-pull
+TimeoutStartSec=90

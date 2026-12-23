@@ -1,0 +1,14 @@
+# The room instance: scan each 15 seconds.
+# Enable this timer or office-presence-scan.timer, not both.
+[Unit]
+Description=Scan the room LAN each 15 seconds
+Conflicts=office-presence-scan.timer
+
+[Timer]
+OnBootSec=15s
+OnUnitActiveSec=15s
+AccuracySec=1s
+Unit=office-presence-scan.service
+
+[Install]
+WantedBy=timers.target

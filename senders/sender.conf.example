@@ -2,3 +2,12 @@
 PRESENCE_HOST=presence@cclub.cs.wmich.edu
 PRESENCE_KEY=/etc/office-presence/id_ed25519
 PRESENCE_IFACE=vmbr0
+
+# Room instance (room-core): write the scan to the local feed folder, no ssh.
+# PRESENCE_HOST and PRESENCE_KEY are then not needed.
+#PRESENCE_LOCAL_DIR=/var/lib/office-presence/feed
+#PRESENCE_SOURCE=roomcore
+# registrations-pull: copy the registrations from newyakko.
+#PRESENCE_REG_HOST=presence-reg@cclub.cs.wmich.edu
+#PRESENCE_REG_KEY=/etc/office-presence/registrations_ed25519
+#PRESENCE_DATA_DIR=/var/lib/office-presence/data

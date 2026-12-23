@@ -1,0 +1,5 @@
+# /etc/tmpfiles.d/office-presence.conf on room-core.
+# The folder belongs to the user of the cclub-os api container (10001). It
+# writes the trigger file and count.json there.
+d /run/office-presence 0755 10001 root -
+f /run/office-presence/scan-now 0644 10001 10001 -

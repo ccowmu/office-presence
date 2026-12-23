@@ -1,0 +1,12 @@
+# Scan at once when cclub-os asks for it.
+# cclub-os touches /run/office-presence/scan-now through a bind mount of
+# /run/office-presence. See "Room instance" in README.md.
+[Unit]
+Description=Scan the room LAN when the trigger file changes
+
+[Path]
+PathChanged=/run/office-presence/scan-now
+Unit=office-presence-scan.service
+
+[Install]
+WantedBy=multi-user.target
